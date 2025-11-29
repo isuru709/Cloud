@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Video Downloader</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <style>
+    :root{
+      --bg1:#667eea; --bg2:#764ba2;
+      --card:#ffffff; --text:#333; --muted:#666;
+      --border:#e1e5e9; --soft:#f8f9fa;
+      --accent1:#667eea; --accent2:#764ba2;
+      --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      overflow-y: scroll;
+      margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,'Helvetica Neue',Arial,'Noto Sans',sans-serif;
+      background:linear-gradient(135deg, var(--bg1) 0%, var(--bg2) 100%);
+      display:flex; align-items:center; justify-content:center; padding:20px;
+    }
+    .container{
+      width:100%; max-width:680px; background:var(--card);
+      border-radius:20px; padding:28px; box-shadow:0 20px 40px rgba(0,0,0,.12);
+    }
+    .logo{font-size:40px; line-height:1}
+    header{display:flex; gap:14px; align-items:center; margin-bottom:6px}
+    h1{margin:0; font-size:26px; color:var(--text); font-weight:800}
+    .subtitle{color:var(--muted); margin-bottom:22px}
+
+    label{display:block; font-weight:700; color:var(--text); margin:14px 0 8px 0; font-size:14px}
+    input[type="url"], select{
+      width:100%; padding:14px 14px; border:2px solid var(--border); border-radius:12px; font-size:16px; background:var(--soft);
+      transition:border-color .2s, background .2s, box-shadow .2s;
+    }
+    input[type="url"]:focus, select:focus{
+      outline:none; border-color:var(--accent1); background:#fff; box-shadow:0 0 0 4px rgba(102,126,234,.12);
+    }
+
+    .row{display:flex; gap:12px; flex-wrap:wrap}
+    .col{flex:1 1 220px}
+
+    .btn{
+      width:100%; margin-top:20px; padding:16px 20px; border:0; border-radius:999px; color:#fff; font-weight:800; font-size:17px;
+      background:linear-gradient(135deg, var(--accent1) 0%, var(--accent2) 100%); cursor:pointer;
+      box-shadow:0 10px 25px rgba(102,126,234,.35); transition:transform .15s, box-shadow .15s, opacity .15s;
+    }
+    .btn:hover{transform:translateY(-1px)}
+    .btn:active{transform:translateY(0)}
+    .btn[disabled]{opacity:.6; cursor:not-allowed; transform:none; box-shadow:none}
+
+    .note{
+      margin-top:14px; font-size:13px; color:var(--muted); background:#fff6e6; border:1px solid #ffe6b3; border-radius:10px; padding:10px 12px;
+    }
+    .info-msg{
+      margin-top:14px; font-size:13px; color:#1e40af; background:#dbeafe; border:1px solid #93c5fd; border-radius:10px; padding:10px 12px;
+    }
+
+    .status{
+      margin-top:18px; background:var(--soft); border:1px solid var(--border); border-radius:12px; padding:12px 12px;
+    }
+    .status-row{display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap}
+    .pill{font-size:12px; padding:6px 10px; border-radius:999px; background:#eef2ff; color:#3730a3; font-weight:700}
+
+    .bar{height:10px; background:#e5e7eb; border-radius:999px; overflow:hidden; margin-top:10px}
+    .bar > span{display:block; height:100%; width:0; background:linear-gradient(90deg, var(--accent1), var(--accent2)); transition:width .25s ease}
+
+    .result{margin-top:16px; display:none}
+    .linkbox{
+      display:flex; gap:8px; align-items:center; background:#fff; border:2px solid var(--border); border-radius:12px; padding:10px 12px;
+      overflow:auto
+    }
+    .result a{word-break:break-all; color:var(--accent2); font-weight:700; text-decoration:none}
+    .copy, .open{
+      padding:10px 14px; border:0; border-radius:10px; cursor:pointer; font-weight:700;
+    }
+    .copy{background:#111827; color:#fff}
+    .open{background:#e5e7eb}
+    footer{margin-top:24px; display:flex; gap:12px; flex-wrap:wrap; justify-content:space-between; color:var(--muted); font-size:13px}
+    .badges{display:flex; gap:8px; flex-wrap:wrap}
+    .badge{background:#f1f5f9; color:#334155; border-radius:999px; padding:6px 10px; font-weight:700; font-size:12px}
+
+    @media (max-width:600px){
+      .container{padding:22px}
+      h1{font-size:22px}
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div class="logo">📺</div>
+      <div>
+        <h1>Video Downloader</h1>
+        <div class="subtitle">Download your favorite videos with compatible audio</div>
+      </div>
+    </header>
+
+    <form id="form">
+      <label for="url">Video URL</label>
+      <input id="url" type="url" placeholder="Paste any video link..." required>
+
+      <div class="row">
+        <div class="col">
+          <label for="format">Format</label>
+          <select id="format">
+            <option value="video" selected>MP4 (Video)</option>
+            <option value="audio">MP3 (Audio)</option>
+          </select>
+        </div>
+
+        <div class="col">
+          <label for="quality">Quality</label>
+          <select id="quality">
+            <option value="highest" selected>Highest Available</option>
+            <option value="2160">4K (2160p)</option>
+            <option value="1440">2K (1440p)</option>
+            <option value="1080">Full HD (1080p)</option>
+            <option value="720">HD (720p)</option>
+            <option value="480">SD (480p)</option>
+          </select>
+        </div>
+      </div>
+
+      <button id="go" class="btn" type="submit">🚀 Download Now</button>
+
+      <div id="infoMsg" class="info-msg" style="display:none"></div>
+
+      <div id="status" class="status" style="display:none">
+        <div class="status-row">
+          <div id="stText" class="pill">Queued</div>
+          <div id="pct" class="pill" style="background:#ecfeff; color:#155e75">0%</div>
+        </div>
+        <div class="bar"><span id="bar" style="width:0%"></span></div>
+      </div>
+
+      <div id="result" class="result">
+        <label>Direct link</label>
+        <div class="linkbox">
+          <a id="link" href="#" target="_blank" rel="noopener">…</a>
+          <button type="button" class="copy" id="copy">Copy</button>
+          <button type="button" class="open" id="open">Download</button>
+        </div>
+      </div>
+
+      <div id="note" class="note">Only download content you have the right to download. This tool merges compatible audio automatically for playback.</div>
+    </form>
+
+    <footer>
+      <div class="badges">
+        <span class="badge">Fast</span>
+        <span class="badge">Secure</span>
+        <span class="badge">Mobile-friendly</span>
+      </div>
+      <div>Powered by Isuru Sampath</div>
+    </footer>
+  </main>
+
+  <script>
+    const form = document.getElementById('form');
+    const formatSel = document.getElementById('format');
+    const qualitySel = document.getElementById('quality');
+    const goBtn = document.getElementById('go');
+    const statusBox = document.getElementById('status');
+    const stText = document.getElementById('stText');
+    const pct = document.getElementById('pct');
+    const bar = document.getElementById('bar');
+    const resultBox = document.getElementById('result');
+    const linkEl = document.getElementById('link');
+    const copyBtn = document.getElementById('copy');
+    const openBtn = document.getElementById('open');
+    const infoMsg = document.getElementById('infoMsg');
+
+    // Switch Quality options based on format
+    function renderQualityOptions() {
+      if (formatSel.value === 'audio') {
+        qualitySel.innerHTML = `
+          <option value="320">320 kbps</option>
+          <option value="256">256 kbps</option>
+          <option value="192" selected>192 kbps</option>
+          <option value="128">128 kbps</option>
+        `;
+      } else {
+        qualitySel.innerHTML = `
+          <option value="highest" selected>Highest Available</option>
+          <option value="2160">4K (2160p)</option>
+          <option value="1440">2K (1440p)</option>
+          <option value="1080">Full HD (1080p)</option>
+          <option value="720">HD (720p)</option>
+          <option value="480">SD (480p)</option>
+        `;
+      }
+    }
+    renderQualityOptions();
+    formatSel.addEventListener('change', renderQualityOptions);
+
+    function isValidUrl(u) {
+      try { new URL(u); return true; } catch { return false; }
+    }
+
+    async function startJob(url, kind, qualityValue) {
+      const payload = { url, kind };
+
+      if (kind === 'video') {
+        // Map quality value to max_height (null = highest)
+        if (qualityValue === 'highest') {
+          payload.max_height = null;
+        } else {
+          payload.max_height = parseInt(qualityValue, 10);
+        }
+      } else {
+        // audio bitrate
+        payload.audio_bitrate = parseInt(qualityValue, 10) || 192;
+      }
+
+      const res = await fetch('/api/download', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(()=>({detail:'Request failed'}));
+        throw new Error(err.detail || JSON.stringify(err));
+      }
+      return res.json();
+    }
+
+    async function pollJob(id) {
+      const res = await fetch('/api/jobs/' + id);
+      if (!res.ok) throw new Error('Job not found');
+      return res.json();
+    }
+
+    function setStatus(s, progress, message) {
+      statusBox.style.display = 'block';
+      stText.textContent = s.charAt(0).toUpperCase() + s.slice(1);
+      const p = Math.max(0, Math.min(100, Math.floor(progress || 0)));
+      pct.textContent = p + '%';
+      bar.style.width = p + '%';
+      
+      // Show info message if provided
+      if (message) {
+        infoMsg.textContent = message;
+        infoMsg.style.display = 'block';
+      } else {
+        infoMsg.style.display = 'none';
+      }
+    }
+
+    function showResult(link) {
+      resultBox.style.display = 'block';
+      linkEl.textContent = link;
+      linkEl.href = link;
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      resultBox.style.display = 'none';
+      infoMsg.style.display = 'none';
+
+      const url = document.getElementById('url').value.trim();
+      const kind = formatSel.value;
+      const qualityValue = qualitySel.value;
+
+      if (!isValidUrl(url)) { alert('Please enter a valid URL'); return; }
+
+      goBtn.disabled = true;
+      goBtn.textContent = '⏳ Processing...';
+      setStatus('queued', 0);
+
+      try {
+        const { id } = await startJob(url, kind, qualityValue);
+
+        const timer = setInterval(async () => {
+          try {
+            const j = await pollJob(id);
+            setStatus(j.status, j.progress || 0, j.message);
+
+            if (j.status === 'finished') {
+              clearInterval(timer);
+              showResult(j.link);
+              goBtn.disabled = false;
+              goBtn.textContent = '✅ Download Again';
+              
+              // Show success message if there was a fallback
+              if (j.message && j.message.includes('without authentication')) {
+                infoMsg.textContent = '✅ Downloaded successfully using public access (cookies were expired)';
+                infoMsg.style.display = 'block';
+              }
+            } else if (j.status === 'error') {
+              clearInterval(timer);
+              goBtn.disabled = false;
+              goBtn.textContent = '🚀 Download Now';
+              
+              let errorMsg = j.message || 'Unknown error';
+              if (errorMsg.includes('Cannot download this video')) {
+                errorMsg = 'Cannot download this video. It may be private, members-only, or unavailable in your region.';
+              }
+              alert('Error: ' + errorMsg);
+            }
+          } catch (err) {
+            clearInterval(timer);
+            goBtn.disabled = false;
+            goBtn.textContent = '🚀 Download Now';
+            alert('Error: ' + err.message);
+          }
+        }, 1500);
+
+      } catch (err) {
+        goBtn.disabled = false;
+        goBtn.textContent = '🚀 Download Now';
+        alert('Error: ' + err.message);
+      }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(linkEl.href);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(()=>copyBtn.textContent='Copy', 1200);
+      } catch { /* ignore */ }
+    });
+    openBtn.addEventListener('click', () => {
+      if (linkEl.href) window.open(linkEl.href, '_blank', 'noopener');
+    });
+  </script>
+</body>
+</html>

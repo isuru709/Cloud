@@ -1,0 +1,484 @@
+import os
+import re
+import glob
+import uuid
+import time
+import threading
+import logging
+import subprocess
+from typing import Optional, Literal, Tuple, Dict, Any
+import pkgutil  # for listing plugins
+
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+import yt_dlp
+
+# Try to import installed yt-dlp plugins (e.g., yt-dlp-sample-plugins provides yt_dlp_plugins.*)
+# This ensures plugins are importable in the current Python environment.
+try:
+    import yt_dlp_plugins  # noqa: F401
+    _plugins_available = True
+except Exception:
+    yt_dlp_plugins = None
+    _plugins_available = False
+
+# -----------------------
+# Config & Logging
+# -----------------------
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger('download-api')
+
+DOWNLOAD_DIR = os.environ.get("YTDLP_DOWNLOAD_DIR", "/srv/ytdlp/downloads")
+BASE_URL = os.environ.get("YTDLP_BASE_URL", "http://159.89.195.242")
+COOKIE_FILE = os.environ.get("YTDLP_COOKIE_FILE", "/srv/ytdlp/app/cookies.txt")
+
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+jobs = {}
+jobs_lock = threading.Lock()
+
+# -----------------------
+# Models & Exceptions
+# -----------------------
+class DownloadRequest(BaseModel):
+    url: str
+    kind: Literal["video", "audio"] = "video"
+    max_height: Optional[int] = None
+    audio_bitrate: Optional[int] = 192  # in kbps for mp3/aac
+    filename_template: Optional[str] = "%(title).200B.%(ext)s"
+
+class DownloadError(Exception):
+    def __init__(self, message, error_type=None, details=None):
+        self.message = message
+        self.error_type = error_type
+        self.details = details
+        super().__init__(self.message)
+
+# -----------------------
+# Helpers
+# -----------------------
+def is_youtube_url(url: str) -> bool:
+    return "youtube.com" in url or "youtu.be" in url
+
+def extract_video_id(url: str) -> Optional[str]:
+    youtube_patterns = [
+        r'(?:v=|\/videos\/|embed\/|youtu.be\/|\/v\/|\/e\/|watch\?v=|&v=)([^#\&\?\n]{11})',
+        r'(?:youtube\.com\/shorts\/)([^#\&\?\/\n]{11})'
+    ]
+    for pattern in youtube_patterns:
+        match = re.search(pattern, url)
+        if match:
+            return match.group(1)
+    return None
+
+def build_video_format(max_height: Optional[int]) -> str:
+    if max_height:
+        return f"bestvideo[height<=?{max_height}]"
+    return "bestvideo"
+
+def build_audio_format() -> str:
+    return "bestaudio"
+
+def find_most_recent(pattern: str) -> Optional[str]:
+    c = glob.glob(pattern)
+    if not c:
+        return None
+    c.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return c[0]
+
+def clean_existing_files_for_vid(vid: str):
+    if not vid:
+        return
+    for p in glob.glob(os.path.join(DOWNLOAD_DIR, f"*{vid}*")):
+        try:
+            os.remove(p)
+        except Exception:
+            pass
+
+def ffmpeg_extract_mp3(input_path: str, output_path: str, bitrate_k: int = 192) -> bool:
+    try:
+        if not os.path.exists(input_path):
+            logger.error(f"ffmpeg_extract_mp3: input file missing: {input_path}")
+            return False
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_path,
+            "-vn",
+            "-c:a", "libmp3lame",
+            "-b:a", f"{bitrate_k}k",
+            output_path
+        ]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            logger.error(f"ffmpeg (mp3) failed: {p.stderr.decode(errors='ignore')}")
+            return False
+        return os.path.exists(output_path)
+    except Exception as e:
+        logger.exception(f"ffmpeg_extract_mp3 exception: {e}")
+        return False
+
+def mux_video_and_audio(video_path: str, audio_path: str, final_path: str, audio_bitrate_k: int = 192) -> bool:
+    """
+    Copy video stream and encode audio to AAC for compatibility.
+    """
+    try:
+        if not os.path.exists(video_path) or not os.path.exists(audio_path):
+            logger.error(f"Cannot mux: missing files. video={video_path}, audio={audio_path}")
+            return False
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", video_path,
+            "-i", audio_path,
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", f"{audio_bitrate_k}k",
+            final_path
+        ]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            logger.error(f"ffmpeg mux failed: {p.stderr.decode(errors='ignore')}")
+            return False
+        return os.path.exists(final_path)
+    except Exception as e:
+        logger.exception(f"mux_video_and_audio exception: {e}")
+        return False
+
+# -----------------------
+# yt-dlp fallback helpers
+# -----------------------
+def make_fallback_opts(opts: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Create fallback options equivalent to CLI:
+      --no-cookies --no-config --concurrent-fragments 16
+    """
+    fb = dict(opts or {})
+    # Remove cookie-related options
+    fb.pop("cookiefile", None)
+    fb.pop("cookiesfrombrowser", None)
+    # Disable reading config files
+    # yt-dlp Python param: ignoreconfig (equivalent to --ignore-config / --no-config-locations)
+    fb["ignoreconfig"] = True
+    # Ensure concurrent fragment downloads is 16
+    fb["concurrent_fragment_downloads"] = fb.get("concurrent_fragment_downloads") or 16
+    return fb
+
+def ydl_extract_info_with_fallback(url: str, primary_opts: Dict[str, Any], download: bool) -> Tuple[dict, Dict[str, Any]]:
+    """
+    Try extract_info with primary options; on DownloadError, retry with fallback options.
+    Returns (info_dict, used_opts).
+    """
+    try:
+        with yt_dlp.YoutubeDL(primary_opts) as ydl:
+            info = ydl.extract_info(url, download=download)
+            return info, primary_opts
+    except yt_dlp.utils.DownloadError as e1:
+        fb_opts = make_fallback_opts(primary_opts)
+        logger.warning(f"Primary extract_info failed, retrying with fallback (no cookies, no config). Error: {e1}")
+        with yt_dlp.YoutubeDL(fb_opts) as ydl:
+            info = ydl.extract_info(url, download=download)
+            return info, fb_opts
+
+def ydl_download_list_with_fallback(url: str, primary_opts: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Try download([url]) with primary options; on DownloadError, retry with fallback options.
+    Returns used_opts.
+    """
+    try:
+        with yt_dlp.YoutubeDL(primary_opts) as ydl:
+            ydl.download([url])
+            return primary_opts
+    except yt_dlp.utils.DownloadError as e1:
+        fb_opts = make_fallback_opts(primary_opts)
+        logger.warning(f"Primary download failed, retrying with fallback (no cookies, no config). Error: {e1}")
+        with yt_dlp.YoutubeDL(fb_opts) as ydl:
+            ydl.download([url])
+            return fb_opts
+
+# -----------------------
+# Main download worker
+# -----------------------
+def run_download(job_id: str, req: DownloadRequest):
+    with jobs_lock:
+        jobs[job_id]["status"] = "downloading"
+
+    url = req.url
+    youtube = is_youtube_url(url)
+    vid_candidate = extract_video_id(url) if youtube else str(uuid.uuid4())
+    vid = vid_candidate
+    clean_existing_files_for_vid(vid)
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            downloaded = d.get("downloaded_bytes") or 0
+            prog = float(downloaded) / total * 100 if total else 0.0
+            with jobs_lock:
+                jobs[job_id]["progress"] = round(prog, 2)
+
+    # Prepare cookies option if file exists
+    cookies_option = COOKIE_FILE if os.path.exists(COOKIE_FILE) else None
+
+    try:
+        # -----------------------
+        # AUDIO REQUEST
+        # -----------------------
+        if req.kind == "audio":
+            if youtube:
+                # For YouTube use yt-dlp's postprocessor to get mp3 directly (respects title/template)
+                audio_outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.%(ext)s")
+                ydl_audio_opts = {
+                    "outtmpl": audio_outtmpl,
+                    "format": build_audio_format(),
+                    "progress_hooks": [hook],
+                    "restrictfilenames": True,
+                    "noplaylist": True,  # ensure only the single video is processed
+                    "postprocessors": [{
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": str(req.audio_bitrate)
+                    }],
+                }
+                if cookies_option:
+                    ydl_audio_opts["cookiefile"] = cookies_option
+
+                info, used_opts = ydl_extract_info_with_fallback(url, ydl_audio_opts, download=True)
+
+                # Recompute filename using the effective options used for download
+                with yt_dlp.YoutubeDL(used_opts) as ydl:
+                    fp = ydl.prepare_filename(info)
+                mp3_path = os.path.splitext(fp)[0] + ".mp3"
+                if not os.path.exists(mp3_path):
+                    mp3_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}*.mp3"))
+                if not mp3_path:
+                    raise DownloadError("Audio extraction failed (YouTube).", "file_not_found", {"video_id": vid})
+                file_name = os.path.basename(mp3_path)
+                link = f"{BASE_URL}/dl/{file_name}"
+                with jobs_lock:
+                    jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+                return
+
+            # Non-YouTube: download best then convert
+            outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.%(ext)s")
+            ydl_opts = {
+                "outtmpl": outtmpl,
+                "format": "best",
+                "progress_hooks": [hook],
+                "restrictfilenames": True,
+                "noplaylist": True,  # safe to add for non-YouTube sources as well
+                "concurrent_fragment_downloads": 16,
+            }
+            if cookies_option:
+                ydl_opts["cookiefile"] = cookies_option
+
+            info, used_opts = ydl_extract_info_with_fallback(url, ydl_opts, download=True)
+
+            with yt_dlp.YoutubeDL(used_opts) as ydl:
+                downloaded_path = ydl.prepare_filename(info)
+            if not os.path.exists(downloaded_path):
+                downloaded_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}*"))
+            if not downloaded_path:
+                raise DownloadError("Downloaded source file not found for audio conversion.", "file_not_found", {"video_id": vid})
+
+            mp3_path = os.path.splitext(downloaded_path)[0] + ".mp3"
+            ok = ffmpeg_extract_mp3(downloaded_path, mp3_path, bitrate_k=req.audio_bitrate or 192)
+            if not ok or not os.path.exists(mp3_path):
+                raise DownloadError("ffmpeg audio extraction failed", "ffmpeg_error", {"video_id": vid})
+            try:
+                os.remove(downloaded_path)
+            except Exception:
+                pass
+            file_name = os.path.basename(mp3_path)
+            link = f"{BASE_URL}/dl/{file_name}"
+            with jobs_lock:
+                jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+            return
+
+        # -----------------------
+        # VIDEO REQUEST
+        # -----------------------
+        if youtube:
+            # Extract info and compute final filename using yt-dlp prepare_filename
+            ydl_info_opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+            if cookies_option:
+                ydl_info_opts["cookiefile"] = cookies_option
+
+            info, used_info_opts = ydl_extract_info_with_fallback(url, ydl_info_opts, download=False)
+
+            vid = info.get("id") or vid
+            if not vid:
+                raise DownloadError("Cannot determine video ID", "extraction_error")
+
+            # IMPORTANT: compute final filename using the same template the user provides.
+            # Respect whether we had to ignore config in the info step.
+            tmp_opts = {
+                "outtmpl": req.filename_template,
+                "restrictfilenames": False,
+                "noplaylist": True,
+            }
+            if used_info_opts.get("ignoreconfig"):
+                tmp_opts["ignoreconfig"] = True
+            with yt_dlp.YoutubeDL(tmp_opts) as ytmp:
+                prepared = ytmp.prepare_filename(info)
+            final_basename = os.path.basename(os.path.splitext(prepared)[0] + ".mp4")
+            final_path = os.path.join(DOWNLOAD_DIR, final_basename)
+
+            clean_existing_files_for_vid(vid)
+
+            # Video-only (keep title in temporary file)
+            video_outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.video.%(ext)s")
+            ydl_video_opts = {
+                "outtmpl": video_outtmpl,
+                "format": build_video_format(req.max_height),
+                "progress_hooks": [hook],
+                "restrictfilenames": True,
+                "noplaylist": True,  # ensure not downloading entire playlist
+                "concurrent_fragment_downloads": 16,
+            }
+            if cookies_option:
+                ydl_video_opts["cookiefile"] = cookies_option
+            used_vid_opts = ydl_download_list_with_fallback(url, ydl_video_opts)
+
+            video_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}.video.*"))
+            if not video_path:
+                raise DownloadError("Video stream download failed", "file_not_found", {"video_id": vid})
+
+            # Audio-only (keep title in temporary file)
+            audio_outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.audio.%(ext)s")
+            ydl_audio_opts = {
+                "outtmpl": audio_outtmpl,
+                "format": build_audio_format(),
+                "progress_hooks": [hook],
+                "restrictfilenames": True,
+                "noplaylist": True,  # ensure not downloading entire playlist
+                "concurrent_fragment_downloads": 16,
+            }
+            if cookies_option:
+                ydl_audio_opts["cookiefile"] = cookies_option
+            used_aud_opts = ydl_download_list_with_fallback(url, ydl_audio_opts)
+
+            audio_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}.audio.*"))
+            if not audio_path:
+                raise DownloadError("Audio stream download failed", "file_not_found", {"video_id": vid})
+
+            # Mux to a temporary path, then move to final_path (which uses the template)
+            tmp_mux_path = os.path.join(DOWNLOAD_DIR, f"{vid}_mux_temp.mp4")
+            ok = mux_video_and_audio(video_path, audio_path, tmp_mux_path, audio_bitrate_k=req.audio_bitrate or 192)
+            if not ok or not os.path.exists(tmp_mux_path):
+                raise DownloadError("Muxing failed", "mux_error", {"video_id": vid})
+
+            # move tmp mux to final filename computed from template
+            try:
+                if os.path.exists(final_path):
+                    os.remove(final_path)
+                os.replace(tmp_mux_path, final_path)
+            except Exception:
+                import shutil
+                shutil.copy2(tmp_mux_path, final_path)
+                os.remove(tmp_mux_path)
+
+            # cleanup temp files
+            for p in glob.glob(os.path.join(DOWNLOAD_DIR, f"*{vid}.video.*")) + glob.glob(os.path.join(DOWNLOAD_DIR, f"*{vid}.audio.*")):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+            file_name = os.path.basename(final_path)
+            link = f"{BASE_URL}/dl/{file_name}"
+            with jobs_lock:
+                jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+            return
+
+        # Non-YouTube video: download best
+        outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.%(ext)s")
+        ydl_opts = {
+            "outtmpl": outtmpl,
+            "format": "best",
+            "progress_hooks": [hook],
+            "restrictfilenames": True,
+            "noplaylist": True,  # safe to add
+            "concurrent_fragment_downloads": 16,
+        }
+        if cookies_option:
+            ydl_opts["cookiefile"] = cookies_option
+
+        info, used_opts = ydl_extract_info_with_fallback(url, ydl_opts, download=True)
+
+        with yt_dlp.YoutubeDL(used_opts) as ydl:
+            file_path = ydl.prepare_filename(info)
+        if not os.path.exists(file_path):
+            file_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}*"))
+        if not file_path:
+            raise DownloadError("Downloaded file not found", "file_not_found", {"video_id": vid})
+        file_name = os.path.basename(file_path)
+        link = f"{BASE_URL}/dl/{file_name}"
+        with jobs_lock:
+            jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+
+    except yt_dlp.utils.DownloadError as e:
+        err = str(e)
+        with jobs_lock:
+            jobs[job_id].update({"status": "error", "message": err, "error_type": "download_error"})
+    except DownloadError as e:
+        with jobs_lock:
+            jobs[job_id].update({"status": "error", "message": e.message, "error_type": e.error_type, "error_details": e.details})
+    except Exception as e:
+        with jobs_lock:
+            jobs[job_id].update({"status": "error", "message": str(e), "error_type": "unexpected_error"})
+
+# -----------------------
+# FastAPI App & Endpoints
+# -----------------------
+app = FastAPI(title="Video Downloader API")
+
+@app.exception_handler(Exception)
+async def generic_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={"error": "Internal server error", "detail": str(exc)})
+
+@app.post("/api/download")
+def create_download(req: DownloadRequest, background_tasks: BackgroundTasks):
+    if not req.url.startswith("http"):
+        raise HTTPException(status_code=400, detail="Invalid URL")
+    job_id = str(uuid.uuid4())
+    with jobs_lock:
+        jobs[job_id] = {"id": job_id, "status": "queued", "progress": 0.0, "message": None,
+                        "error_type": None, "file_name": None, "link": None, "created_at": time.time()}
+    background_tasks.add_task(run_download, job_id, req)
+    return {"id": job_id, "status": "queued"}
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        return job
+
+@app.get("/api/health")
+def health():
+    try:
+        ver = getattr(yt_dlp, "version", None)
+        ver_str = getattr(ver, "__version__", None) if ver else None
+    except Exception:
+        ver_str = None
+    ffmpeg_path = "ffmpeg"
+    ffmpeg_exists = any(os.access(os.path.join(p, ffmpeg_path), os.X_OK) for p in os.environ.get("PATH", "").split(os.pathsep))
+
+    # Detect yt_dlp_plugins if present and list available plugin modules
+    plugins = []
+    if _plugins_available and yt_dlp_plugins is not None:
+        try:
+            plugins = [m.name for m in pkgutil.walk_packages(yt_dlp_plugins.__path__, yt_dlp_plugins.__name__ + ".")]
+        except Exception:
+            plugins = []
+
+    return {
+        "ok": True,
+        "yt_dlp_version": ver_str,
+        "ffmpeg": {"path": ffmpeg_path, "exists": ffmpeg_exists},
+        "download_dir": DOWNLOAD_DIR,
+        "cookie_file": COOKIE_FILE if os.path.exists(COOKIE_FILE) else None,
+        "plugins_detected": plugins
+    }

@@ -1,0 +1,43 @@
+https://cutt.ly/namecheap-deals
+
+
+redirect url worker code 
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    // Only match exactly /1
+    if (url.pathname === '/1') {
+      const backendUrl = 'http://isuru906.duckdns.org:8080/';
+
+      const outgoingHeaders = new Headers(request.headers);
+      outgoingHeaders.set('Host', 'isuru906.duckdns.org');
+
+      const proxiedRequest = new Request(backendUrl, {
+        method: request.method,
+        headers: outgoingHeaders,
+        body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
+        redirect: 'manual'
+      });
+
+      const backendResponse = await fetch(proxiedRequest);
+
+      const responseHeaders = new Headers(backendResponse.headers);
+      responseHeaders.delete('server');
+
+      return new Response(backendResponse.body, {
+        status: backendResponse.status,
+        statusText: backendResponse.statusText,
+        headers: responseHeaders
+      });
+    }
+
+    // For everything else, return 404
+    return new Response('Not Found', { status: 404 });
+  }
+}
+
+
+
+after this add route like isuruhub.site/1

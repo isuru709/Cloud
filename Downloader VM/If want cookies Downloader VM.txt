@@ -1,0 +1,83 @@
+sudo nano /srv/ytdlp/app/cookies.txt
+
+copy both youtube and google search cookies and get cookies text code ask chat gpt like this: can you convert this to Netscape format and creat textfile and give me step by steps 
+
+and it will give you 
+
+# Netscape HTTP Cookie File
+# Combined YouTube + Google cookies for yt-dlp
+
+.youtube.com	TRUE	/	TRUE	1782129172	LOGIN_INFO	AFmmF2swRQIgHFVae0RCFuyFqtJWy3I9LD8PkpnYn9eYKmqLndSN0JoCIQCqFeUMjnisAmkF8oMwib6fkWrI0WoaSvC1WFseS4fHyw:QUQ3MjNmd2prQVdwNDNocUZDMnFJU0FfS2pYSTVJd3FXNkZqZFk3aWZnUGd6OFhSeE9SbW9OTnN1T09Zc000bnlfbVVfZVlDc0tvNTJmZXpxY1A5dzVjLVpZTXpvc1JZTXZjQlhZNHhpWWRaYmFTZkJxYVFOU0JyNUQ1aUl0NjNBWVVIdUEtRTE4QXVJZk5XNVE1dlcwcGdfZHh6R0FickJn
+.youtube.com	TRUE	/	TRUE	1789228667	PREF	f6=40000000&tz=Asia.Colombo&f7=100&f5=30000
+.youtube.com	TRUE	/	FALSE	1788969745	SID	g.a000zwj2-oPnYS_4hMJ8TsFhDmDQK4YYosUyvOc65bhLr7P7BV07V9kOk_0BCCyFSmgl2GF6cAACgYKAWUSARMSFQHGX2MijhuD6N5onXsuorksq04k3hoVAUF8yKqruJ3MVT-j6JGguYD2ove40076
+.youtube.com	TRUE	/	TRUE	1788969745	__Secure-1PSID	g.a000zwj2-oPnYS_4hMJ8TsFhDmDQK4YYosUyvOc65bhLr7P7BV07op_LMI7NLlzB9PlPRrhXMgACgYKAUASARMSFQHGX2Mi3EhIJinpr7gnOMdup3YBiRoVAUF8yKpyozO2v1IiaDfDjtReucBy0076
+.youtube.com	TRUE	/	TRUE	1788969745	__Secure-3PSID	g.a000zwj2-oPnYS_4hMJ8TsFhDmDQK4YYosUyvOc65bhLr7P7BV07uNzQuqX3fC4dap5jiIBhyQACgYKAYASARMSFQHGX2MidEu7zwcA4Ektoo6rZ2O9jBoVAUF8yKrZFu68f21GTud3lRM62mZp0076
+.youtube.com	TRUE	/	FALSE	1788969745	HSID	AdB-hJYC7ijTHMrnq
+.youtube.com	TRUE	/	TRUE	1788969745	SSID	ANbOX2YUCA48X1UXg
+.youtube.com	TRUE	/	FALSE	1788969745	APISID	aKPYBkZP7vu16Vgz/A4cLTDkTWgIC63hwg
+.youtube.com	TRUE	/	TRUE	1788969745	SAPISID	SvEABFp9PD8bmI5E/ASZBpPJQZWuvXxjvR
+.youtube.com	TRUE	/	TRUE	1788969745	__Secure-1PAPISID	SvEABFp9PD8bmI5E/ASZBpPJQZWuvXxjvR
+.youtube.com	TRUE	/	TRUE	1788969745	__Secure-3PAPISID	SvEABFp9PD8bmI5E/ASZBpPJQZWuvXxjvR
+.youtube.com	TRUE	/	TRUE	1786205007	__Secure-1PSIDTS	sidts-CjQB5H03P6DwhUbs7jyHc_6vL83tusF69TkiCU-WVLoahPLmOyN7pc2NYly7cSCs7YFtNtfzEAA
+.youtube.com	TRUE	/	TRUE	1786205007	__Secure-3PSIDTS	sidts-CjQB5H03P6DwhUbs7jyHc_6vL83tusF69TkiCU-WVLoahPLmOyN7pc2NYly7cSCs7YFtNtfzEAA
+.youtube.com	TRUE	/	FALSE	1786205007	SIDCC	AKEyXzVt8dAMTwKYpEhgc2637UnU1bVVyzl6y5eKXHiTusRVJyZw7zWHMSYTJedaawCUkkWYCAg
+.youtube.com	TRUE	/	TRUE	1786205007	__Secure-1PSIDCC	AKEyXzWSn7cGz3qkOBL2OhICNHdkieze4EtQERKbbhxeqdf8wAZQYeEPSF_A52l4XLN2bkNFsd4
+.youtube.com	TRUE	/	TRUE	1786205007	__Secure-3PSIDCC	AKEyXzXDfZD4qOVPxHSKVL2iy59UdJpDJPlVbwzg7-JHOU3pXqAE7MeWAa8cBiy7nDEVMgWFldI
+
+.google.com	TRUE	/	TRUE	1784753371	__Secure-ENID	28.SE=AF1hhzjEhMdMQCaocCyoz-FVL3d7jQEmYQZudu_QfHHY8U87p9J3lDiRp-z9UHpbRZHcEx-ePHRCdim4jPgdIfxmGTJB4IBCl-n-_B1fT2gBMF_lfIa4rIFiQ6ixt3QnWGizijtpOYtv_pruAdezvUtYC_j5Jfkdv-_NTfYKqa17UjRnwlFTfXqD1gs5hmZb1k6vBF0KoUSt-OvWPaIqqmHsCC37t8JkdXEvMFRay8iDpdMqWqxULZ3sPxHaj69D2sELX5WrzUJBA2bsGhqQ3yBxXVshcXCpcmt3cU1Rq9Y-wQmzOd95wJlN50VXHWKDEuNPFi_KgJvUun3Zl_MRjGpE9BuKyfqYOZVyatI
+.google.com	TRUE	/	FALSE	1788969744	SID	g.a000zwj2-oPnYS_4hMJ8TsFhDmDQK4YYosUyvOc65bhLr7P7BV07V9kOk_0BCCyFSmgl2GF6cAACgYKAWUSARMSFQHGX2MijhuD6N5onXsuorksq04k3hoVAUF8yKqruJ3MVT-j6JGguYD2ove40076
+.google.com	TRUE	/	TRUE	1788969744	__Secure-1PSID	g.a000zwj2-oPnYS_4hMJ8TsFhDmDQK4YYosUyvOc65bhLr7P7BV07op_LMI7NLlzB9PlPRrhXMgACgYKAUASARMSFQHGX2Mi3EhIJinpr7gnOMdup3YBiRoVAUF8yKpyozO2v1IiaDfDjtReucBy0076
+.google.com	TRUE	/	TRUE	1788969744	__Secure-3PSID	g.a000zwj2-oPnYS_4hMJ8TsFhDmDQK4YYosUyvOc65bhLr7P7BV07uNzQuqX3fC4dap5jiIBhyQACgYKAYASARMSFQHGX2MidEu7zwcA4Ektoo6rZ2O9jBoVAUF8yKrZFu68f21GTud3lRM62mZp0076
+.google.com	TRUE	/	FALSE	1788969744	HSID	AMKoCGgQwddSmoXQu
+.google.com	TRUE	/	TRUE	1788969744	SSID	ADp7A28UxdAnrGqSR
+.google.com	TRUE	/	FALSE	1788969744	APISID	aKPYBkZP7vu16Vgz/A4cLTDkTWgIC63hwg
+.google.com	TRUE	/	TRUE	1788969744	SAPISID	SvEABFp9PD8bmI5E/ASZBpPJQZWuvXxjvR
+.google.com	TRUE	/	TRUE	1788969744	__Secure-1PAPISID	SvEABFp9PD8bmI5E/ASZBpPJQZWuvXxjvR
+.google.com	TRUE	/	TRUE	1788969744	__Secure-3PAPISID	SvEABFp9PD8bmI5E/ASZBpPJQZWuvXxjvR
+.google.com	TRUE	/	TRUE	1763120585	AEC	AVh_V2jiufaZ0mLSsYEtj6YV5fvOw7nF5f7lg1n_ZMVDnI08lBtvB4dt2w
+.google.com	TRUE	/	FALSE	1770221496	SEARCH_SAMESITE	CgQI1J4B
+.google.com	TRUE	/	TRUE	1770390792	NID	525=UXwEG2hzhh-0lqee-33t5g6qlQwUWX0ScvgPfp-56eqLP2xOvcN5JbFBnvqGBwHBsvIsvpI-Oema5AoC1tj0mKD0iXYhebC6eSy3jd4LjTOkEEPJvJn0NSkqbccJNFPBsSI-cI-CoYfCYae5Cge_d7lmp_U0E2EO459RgXQEwEG2jfI6rql1RTmqsB5p6TQ_gEzWXuUmxIXKw0YYdIfNQ1MwSY9YIxr7eOPq7RHy_Xwbpz0k2r6CAiy8fLBfDIX_Yv1PhUzNKMe3Eu2m4ZLSAmqQWn8FrmvBne4tLCtDbvibZIOfMblKjEJ1GeyTnNqF0WkMR9sP7mT5q73J3jKLwjy0YwWw1tZgqq5qs1D8flUzX_f5LhzzCw1-PfU3jd6gGt0sie9_WLZF510vGWeSgB9vdljPIf9Fl0CWh8WLIEoi3ncFZAgXGoltt-1MumcoN41itTmQBLPVlGi2_APDW8V3dp0L1xkFvGQK2HRUI-ssd6Ve3umDOokgVqaBV98lO1AEc1LxvaMh9aX3DNrqP42ZuBuS2OiHFv4_81KS7Wujt4Egftu2OcC2FZnQxWHW4yX65z1q_Lx50ZIlbwq2lrLsPqE6pEz6ahRtFBQwwRZq2Z7VsjxGb93QdQHgCRZd7Gf6nG4BVs3cq-poU7UxHlxxZC0jZT6UcCwdhq7TTdlF7IZp7Gj1MR23K6aAMMkHLyVmwOcQgFH67HXiUGTqHBIw7rPox8TBbiu6W_7eW_MAwgmwME976sYyHgusu8klXoXKRUrgmcembAVsGt4L0P_WZ7VQGyVzGoA2O4j74KJjfsEF6FXMD719f-YUhI52AaEKx2VdcgGQGlBRgt65ufW-_dpcaZ2dnZWUuSQOIdo_gavgzYfSsTKnXvrCXrITVKHS3Npe4OrezKR2rOeETOYJMM_gevQEH93O-aE30OMabVn8dpnqZGYY7LRMkVefbafi9CdcBsGtp2FRcCq-PwmLs4TEu4Co5bPd5pKqS0rF9UiTzlirf8paCHdQv3BKistognNtmFQ99kMALHCEEVQxKhMbviWR29C_kA7RH9tk6AR0n-IHvCKYF4TYhnEFOS8E5eG2TPSJPbg8ArMN1QYpGlxiVs4t-vMSNUeGcf4OeGP-WJ7FIqILpjX8QljS3msnu8DfZId3iYF_lvdAkthmIQPzv6d50nBLqD471gn0WoqKjvo7vuUZ99GHa4Tw1cFUzjMNryXUg6kIMHqi466JNS94I6X_RaUNjk8xzPkWRVqrCKII7ag-WWmTVvouOoMlDm5GbzZ7fqbkPBZiTaAkMNKV-f80XHzluYphLidFz4qmhEoClu4YXtU8NRMxswxp4hBfwkSlrdQV48FxZyAYBsiuMg5UOnT6lqZnWnPwFnWw33Nxs6YCT6rQzXJyDc07Zj_DdegB8jjcYmhBBwNJXRd7E_KL6Z5VFwcDFA3uCiVPHi8MUupM9xVD1iocJzLOAkSfj8PBQkQj1CDoc5oLeZUZYkxB3DpeYJNdPnWATPyM28jinOiRibSjipSK838BpAeWE_eBpuoBiMCTjuNh-QlP2ubWj3nIWSLsL-RUKS1XlkNH7SCWBt_-jdtA1KV6-V0WqxQdGwiZ9GemexY39LW-xn3PR7ON6-SZT77lRHrjYsoYpai_NCcRR90tgisLgChojAzNPZdUJVXJLy0a4W9gIG2oXNuM7Ae-q_FNjxNdGdOYeZrarywR2imfM7tv2q8dLG-7QHLe8HlwJDrkylhr-q22DHQIPyg1wBgeCrcMfOBDZoBwFSVZD_jIRVQ1gAY5xxdYUsRyNza33XLjE-m4M22TM6hTFljEZ7dYsv1sZkp8lU2hKyWcTM5zUkFP2NqfAawNxhXc-EuXcuRYB86zxmT3UE9Thnw1euNqJPT186Y885OeHtjTp7ie39cJHrXUVXzeM5YGiAHi-AIfbNYJjIx-GPA1t-eEmQ8yoB1-q-vGMsAlDojxuGcdYO_0t9pc-lXFIx6qaO2cNzjYmIGOuiFrsfu9yS6QI-rB3Xa9e2ATntKu5TgcdJPCEHXdIO5RrmoHX119xdphe_ZyscAH8AbXEGLXGWom_e5jgVCsDc80s6W2G1QZ_srH47yB9D3HRYlireu_DFud1MFoRhT9JoERpRIllmhWp23tOsimO741YO1f3KNKd9q4Cvog7EQW30yTIeh1FJrOH_e9am09ppVhWwlIAZnQrfwGjIrmOxQoSKsl1YO85GkffrV_EYuUVh3lvzL7bO5XBnKThJVJjBjRf4wJ
+.google.com	TRUE	/	TRUE	1786205164	__Secure-1PSIDTS	sidts-CjEB5H03P-Xf6VVvRpo7bRTlSGrfrqafVYdqnUHNib68nLdClZUozh5jVSlE5vWEFxgYEAA
+.google.com	TRUE	/	TRUE	1786205164	__Secure-3PSIDTS	sidts-CjEB5H03P-Xf6VVvRpo7bRTlSGrfrqafVYdqnUHNib68nLdClZUozh5jVSlE5vWEFxgYEAA
+.google.com	TRUE	/	FALSE	1786205498	SIDCC	AKEyXzUvYPswC-ejQ_rP21vqFQMOepM0z8uBZouo5j9C-Qj-6jECgFV0tn5L5OE_hlX1uv1G0gk8
+.google.com	TRUE	/	TRUE	1786205498	__Secure-1PSIDCC	AKEyXzVrr4mjkTp6QElqlTwHhkqU3dPHCpsbk4mOpeibIQZhpXOx8MQDt76GIZtvKRyO36QK0gI
+.google.com	TRUE	/	TRUE	1786205498	__Secure-3PSIDCC	AKEyXzX-C1wHqS2zJfPCJORoKbBxHVcwAfnyw3733_rz_xxTAS9CFEzZZv2-zZtMaRAmSqNKJKeE
+
+like this 
+
+sudo chown ytdlp:ytdlp /srv/ytdlp/app/cookies.txt
+sudo chmod 600 /srv/ytdlp/app/cookies.txt
+
+sudo mkdir -p /srv/ytdlp/downloads /srv/ytdlp/.cache
+sudo chown -R ytdlp:ytdlp /srv/ytdlp
+sudo chmod 755 /srv/ytdlp /srv/ytdlp/downloads
+sudo mkdir -p /srv/ytdlp/.cache
+sudo chown -R ytdlp:ytdlp /srv/ytdlp/.cache
+sudo nano /etc/systemd/system/ytdlp-api.service
+
+[Unit]
+Description=yt-dlp FastAPI service
+After=network.target
+
+[Service]
+User=ytdlp
+Group=ytdlp
+Environment="YTDLP_DOWNLOAD_DIR=/srv/ytdlp/downloads"
+Environment="YTDLP_BASE_URL=http://159.89.195.242"
+Environment="YTDLP_COOKIE_FILE=/srv/ytdlp/app/cookies.txt"
+# Make yt-dlp cache and other user files land in writable locations
+Environment="HOME=/srv/ytdlp"
+Environment="XDG_CACHE_HOME=/srv/ytdlp/.cache"
+WorkingDirectory=/srv/ytdlp/app
+ExecStart=/srv/ytdlp/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+
+sudo systemctl daemon-reload
+sudo systemctl restart ytdlp-api
+
+if it is working test this 
+sudo -u ytdlp /srv/ytdlp/venv/bin/yt-dlp --no-cache-dir --cookies /srv/ytdlp/app/cookies.txt -P /srv/ytdlp/downloads -o "%(title).200B-%(id)s.%(ext)s" "https://www.youtube.com/watch?v=ArKOJvFgdxk"

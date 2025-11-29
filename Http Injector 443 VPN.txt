@@ -1,0 +1,128 @@
+gcloud compute ssh instance-20250703-044617 --zone=asia-southeast1-a
+
+sudo apt update && sudo apt install -y stunnel4 net-tools openssh-server
+
+openssl req -new -x509 -days 3650 -nodes -out stunnel.pem -keyout stunnel.pem
+sudo mv stunnel.pem /etc/stunnel/
+sudo chmod 600 /etc/stunnel/stunnel.pem
+
+
+sudo adduser isuru907
+sudo usermod -aG sudo isuru907
+
+sudo adduser vpnuser
+
+sudo nano /etc/ssh/sshd_config
+
+PasswordAuthentication yes
+PermitRootLogin yes
+ChallengeResponseAuthentication no
+UsePAM yes
+PubkeyAuthentication yes
+
+Match User isuru906
+    PasswordAuthentication yes
+    PubkeyAuthentication no
+Match User isuru907
+    PasswordAuthentication yes
+    PubkeyAuthentication no
+Match User isuru908
+    PasswordAuthentication yes
+    PubkeyAuthentication no
+Match User isuru909
+    PasswordAuthentication yes
+    PubkeyAuthentication no
+
+sudo systemctl restart ssh
+
+sudo systemctl reload ssh
+
+sudo service ssh restart
+
+sudo mkdir -p /etc/stunnel
+sudo openssl req -new -x509 -days 365 -nodes -out /etc/stunnel/stunnel.pem -keyout /etc/stunnel/stunnel.pem
+sudo chmod 600 /etc/stunnel/stunnel.pem
+
+
+sudo openssl req -new -x509 -days 365 -nodes -out /etc/stunnel/stunnel.pem -keyout /etc/stunnel/stunnel.pem
+sudo chmod 600 /etc/stunnel/stunnel.pem
+
+sudo nano /etc/stunnel/stunnel.conf
+
+pid = /var/run/stunnel.pid
+output = /var/log/stunnel.log
+cert = /etc/stunnel/stunnel.pem
+
+# Performance tuning
+foreground = no
+debug = 0
+sslVersion = TLSv1.3
+options = NO_RENEGOTIATION
+TIMEOUTidle = 5
+socket = l:TCP_NODELAY=1
+socket = r:TCP_NODELAY=1
+compression = no
+
+[ssh]
+accept = 443
+connect = 127.0.0.1:22
+
+
+sudo nano /etc/default/stunnel4
+
+ENABLED=1
+
+
+echo "net.core.default_qdisc = fq" | sudo tee -a /etc/sysctl.conf
+echo "net.ipv4.tcp_congestion_control = bbr" | sudo tee -a /etc/sysctl.conf
+sudo sysctl -p
+
+sysctl net.ipv4.tcp_congestion_control
+# Should return: bbr
+
+
+sudo journalctl -xeu stunnel4
+
+sudo pkill stunnel4
+
+sudo systemctl restart stunnel4
+
+sudo systemctl enable stunnel4
+
+sudo systemctl status stunnel4
+
+for both tls version config 
+
+sudo pkill stunnel4
+sleep 2
+
+sudo tee /etc/stunnel/stunnel.conf > /dev/null <<'EOF'
+pid = /var/run/stunnel.pid
+output = /var/log/stunnel.log
+cert = /etc/stunnel/stunnel.pem
+key = /etc/stunnel/stunnel.pem
+
+# Alternative config for problematic apps
+foreground = no
+debug = 7
+sslVersion = all
+options = NO_RENEGOTIATION
+TIMEOUTidle = 86400
+TIMEOUTconnect = 60
+TIMEOUTbusy = 600
+TIMEOUTclose = 30
+socket = l:TCP_NODELAY=1
+socket = r:TCP_NODELAY=1
+socket = l:SO_REUSEADDR=1
+socket = r:SO_REUSEADDR=1
+
+[ssh]
+accept = 443
+connect = 127.0.0.1:22
+EOF
+
+stunnel4 /etc/stunnel/stunnel.conf
+
+uda tika copy krl kelinma paste krnna ibema edit wenwa
+
+

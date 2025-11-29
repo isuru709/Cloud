@@ -1,0 +1,45 @@
+https://github.com/MHsanaei/3x-ui
+
+Username: iDvmwt4eOI
+Password: pLWP8F8yNu
+Port: 2025
+WebBasePath: ZIp5oR1h7dkpKQeMZl
+Access URL: http://34.124.230.151:2025/ZIp5oR1h7dkpKQeMZl
+
+duck dns ekata gihin ekk hadala ip eka ain krl server eke ip eka daala save denna
+
+sudo apt update && sudo apt upgrade -y
+
+bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh)
+
+if not work above code use this 
+
+curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh -o install.sh
+sudo bash install.sh
+
+
+y denna
+
+kamathi port ekk denna
+
+sudo apt-get install certbot -y
+
+sudo certbot certonly --standalone --agree-tos --register-unsafely-without-email -d isuru906.duckdns.org
+
+sudo certbot renew --dry-run
+
+sudo ufw enable 
+sudo ufw allow 443
+sudo ufw allow 8080
+sudo ufw allow 444
+sudo ufw allow 80
+sudo ufw allow 22
+ufw allow api creat krgaddi port ekk dunne mulinma eka denna
+
+Certificate is saved at: /etc/letsencrypt/live/sql.isuruhub.site/fullchain.pem
+Key is saved at:         /etc/letsencrypt/live/sql.isuruhub.site/privkey.pem
+
+google eka kal paninwa januwary 15 disable krnna
+
+
+

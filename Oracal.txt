@@ -1,0 +1,17 @@
+ssh -i C:\Users\isuru\Downloads\ssh-key-2025-10-09.key opc@152.69.217.9
+
+
+Username: isuru907
+Password: isuru
+Port: 2025
+WebBasePath: mTZPkvlpyHWGcEhkC6
+Access URL: http://152.69.217.9:2025/panel/inbounds
+	    http://vpn.isuruhub.site:2025/panel/inbounds
+
+Certificate is saved at: /etc/letsencrypt/live/vpn.isuruhub.site/fullchain.pem
+Key is saved at:         /etc/letsencrypt/live/vpn.isuruhub.site/privkey.pem
+
+#copy from server to desktop
+
+scp -r isurudananjaya907@34.124.230.151:/home/isurudananjaya907/cat1234 "C:\Users\isuru\Desktop\cat1234"
+

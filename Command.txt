@@ -1,0 +1,9 @@
+sudo lsof -i :8080
+sudo kill 9999
+sudo systemctl list-units --type=service --state=running
+sudo systemctl stop downloader.service
+sudo systemctl stop youtube-downloader.service
+sudo systemctl start downloader.service
+sudo systemctl start youtube-downloader.service
+sudo systemctl restart downloader.service
+sudo systemctl restart youtube-downloader.service

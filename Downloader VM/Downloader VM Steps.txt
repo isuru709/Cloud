@@ -1,0 +1,948 @@
+sudo apt-get update
+sudo apt-get install -y python3-venv python3-pip ffmpeg nginx
+sudo mkdir -p /srv/ytdlp/{app,downloads,bin,web}
+sudo useradd -r -s /usr/sbin/nologin ytdlp || true
+sudo chown -R ytdlp:ytdlp /srv/ytdlp
+sudo chmod 755 /srv/ytdlp /srv/ytdlp/downloads
+
+Verify:
+ls -ld /srv/ytdlp /srv/ytdlp/app
+
+sudo nano /srv/ytdlp/app/main.py
+
+import os
+import re
+import glob
+import uuid
+import time
+import threading
+import logging
+import subprocess
+from typing import Optional, Literal
+
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+import yt_dlp
+
+# -----------------------
+# Config & Logging
+# -----------------------
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger('download-api')
+
+DOWNLOAD_DIR = os.environ.get("YTDLP_DOWNLOAD_DIR", "/srv/ytdlp/downloads")
+BASE_URL = os.environ.get("YTDLP_BASE_URL", "http://159.89.195.242")
+COOKIE_FILE = os.environ.get("YTDLP_COOKIE_FILE", "/srv/ytdlp/app/cookies.txt")
+
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+jobs = {}
+jobs_lock = threading.Lock()
+
+# -----------------------
+# Models & Exceptions
+# -----------------------
+class DownloadRequest(BaseModel):
+    url: str
+    kind: Literal["video", "audio"] = "video"
+    max_height: Optional[int] = None
+    audio_bitrate: Optional[int] = 192  # in kbps for mp3/aac
+    filename_template: Optional[str] = "%(title).200B.%(ext)s"
+
+class DownloadError(Exception):
+    def __init__(self, message, error_type=None, details=None):
+        self.message = message
+        self.error_type = error_type
+        self.details = details
+        super().__init__(self.message)
+
+# -----------------------
+# Helpers
+# -----------------------
+def is_youtube_url(url: str) -> bool:
+    return "youtube.com" in url or "youtu.be" in url
+
+def extract_video_id(url: str) -> Optional[str]:
+    youtube_patterns = [
+        r'(?:v=|\/videos\/|embed\/|youtu.be\/|\/v\/|\/e\/|watch\?v=|&v=)([^#\&\?\n]{11})',
+        r'(?:youtube\.com\/shorts\/)([^#\&\?\/\n]{11})'
+    ]
+    for pattern in youtube_patterns:
+        match = re.search(pattern, url)
+        if match:
+            return match.group(1)
+    return None
+
+def build_video_format(max_height: Optional[int]) -> str:
+    if max_height:
+        return f"bestvideo[height<=?{max_height}]"
+    return "bestvideo"
+
+def build_audio_format() -> str:
+    return "bestaudio"
+
+def find_most_recent(pattern: str) -> Optional[str]:
+    c = glob.glob(pattern)
+    if not c:
+        return None
+    c.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return c[0]
+
+def clean_existing_files_for_vid(vid: str):
+    if not vid:
+        return
+    for p in glob.glob(os.path.join(DOWNLOAD_DIR, f"*{vid}*")):
+        try:
+            os.remove(p)
+        except Exception:
+            pass
+
+def ffmpeg_extract_mp3(input_path: str, output_path: str, bitrate_k: int = 192) -> bool:
+    try:
+        if not os.path.exists(input_path):
+            logger.error(f"ffmpeg_extract_mp3: input file missing: {input_path}")
+            return False
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_path,
+            "-vn",
+            "-c:a", "libmp3lame",
+            "-b:a", f"{bitrate_k}k",
+            output_path
+        ]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            logger.error(f"ffmpeg (mp3) failed: {p.stderr.decode(errors='ignore')}")
+            return False
+        return os.path.exists(output_path)
+    except Exception as e:
+        logger.exception(f"ffmpeg_extract_mp3 exception: {e}")
+        return False
+
+def mux_video_and_audio(video_path: str, audio_path: str, final_path: str, audio_bitrate_k: int = 192) -> bool:
+    """
+    Copy video stream and encode audio to AAC for compatibility.
+    """
+    try:
+        if not os.path.exists(video_path) or not os.path.exists(audio_path):
+            logger.error(f"Cannot mux: missing files. video={video_path}, audio={audio_path}")
+            return False
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", video_path,
+            "-i", audio_path,
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", f"{audio_bitrate_k}k",
+            final_path
+        ]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            logger.error(f"ffmpeg mux failed: {p.stderr.decode(errors='ignore')}")
+            return False
+        return os.path.exists(final_path)
+    except Exception as e:
+        logger.exception(f"mux_video_and_audio exception: {e}")
+        return False
+
+# -----------------------
+# Main download worker
+# -----------------------
+def run_download(job_id: str, req: DownloadRequest):
+    with jobs_lock:
+        jobs[job_id]["status"] = "downloading"
+
+    url = req.url
+    youtube = is_youtube_url(url)
+    vid_candidate = extract_video_id(url) if youtube else str(uuid.uuid4())
+    vid = vid_candidate
+    clean_existing_files_for_vid(vid)
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            downloaded = d.get("downloaded_bytes") or 0
+            prog = float(downloaded) / total * 100 if total else 0.0
+            with jobs_lock:
+                jobs[job_id]["progress"] = round(prog, 2)
+
+    # Prepare cookies option if file exists
+    cookies_option = COOKIE_FILE if os.path.exists(COOKIE_FILE) else None
+
+    try:
+        # -----------------------
+        # AUDIO REQUEST
+        # -----------------------
+        if req.kind == "audio":
+            if youtube:
+                # For YouTube use yt-dlp's postprocessor to get mp3 directly (respects title/template)
+                audio_outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.%(ext)s")
+                ydl_audio_opts = {
+                    "outtmpl": audio_outtmpl,
+                    "format": build_audio_format(),
+                    "progress_hooks": [hook],
+                    "restrictfilenames": True,
+                    "noplaylist": True,  # <- ensure only the single video is processed
+                    "postprocessors": [{
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": str(req.audio_bitrate)
+                    }],
+                }
+                if cookies_option:
+                    ydl_audio_opts["cookiefile"] = cookies_option
+                with yt_dlp.YoutubeDL(ydl_audio_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    fp = ydl.prepare_filename(info)
+                    mp3_path = os.path.splitext(fp)[0] + ".mp3"
+                    if not os.path.exists(mp3_path):
+                        mp3_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}*.mp3"))
+                    if not mp3_path:
+                        raise DownloadError("Audio extraction failed (YouTube).", "file_not_found", {"video_id": vid})
+                    file_name = os.path.basename(mp3_path)
+                    link = f"{BASE_URL}/dl/{file_name}"
+                    with jobs_lock:
+                        jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+                    return
+
+            # Non-YouTube: download best then convert
+            outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.%(ext)s")
+            ydl_opts = {
+                "outtmpl": outtmpl,
+                "format": "best",
+                "progress_hooks": [hook],
+                "restrictfilenames": True,
+                "noplaylist": True,  # safe to add for non-YouTube sources as well
+		"concurrent_fragment_downloads": 16,
+            }
+            if cookies_option:
+                ydl_opts["cookiefile"] = cookies_option
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                downloaded_path = ydl.prepare_filename(info)
+                if not os.path.exists(downloaded_path):
+                    downloaded_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}*"))
+                if not downloaded_path:
+                    raise DownloadError("Downloaded source file not found for audio conversion.", "file_not_found", {"video_id": vid})
+            mp3_path = os.path.splitext(downloaded_path)[0] + ".mp3"
+            ok = ffmpeg_extract_mp3(downloaded_path, mp3_path, bitrate_k=req.audio_bitrate or 192)
+            if not ok or not os.path.exists(mp3_path):
+                raise DownloadError("ffmpeg audio extraction failed", "ffmpeg_error", {"video_id": vid})
+            try: os.remove(downloaded_path)
+            except Exception: pass
+            file_name = os.path.basename(mp3_path)
+            link = f"{BASE_URL}/dl/{file_name}"
+            with jobs_lock:
+                jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+            return
+
+        # -----------------------
+        # VIDEO REQUEST
+        # -----------------------
+        if youtube:
+            # Extract info and compute final filename using yt-dlp prepare_filename
+            ydl_info_opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+            if cookies_option:
+                ydl_info_opts["cookiefile"] = cookies_option
+            with yt_dlp.YoutubeDL(ydl_info_opts) as ydl_info:
+                info = ydl_info.extract_info(url, download=False)
+                vid = info.get("id") or vid
+                if not vid:
+                    raise DownloadError("Cannot determine video ID", "extraction_error")
+                # IMPORTANT: compute final filename using the same template the user provides
+                tmp_opts = {"outtmpl": req.filename_template, "restrictfilenames": False, "noplaylist": True}
+                with yt_dlp.YoutubeDL(tmp_opts) as ytmp:
+                    prepared = ytmp.prepare_filename(info)
+                final_basename = os.path.basename(os.path.splitext(prepared)[0] + ".mp4")
+                final_path = os.path.join(DOWNLOAD_DIR, final_basename)
+
+            clean_existing_files_for_vid(vid)
+
+            # Video-only (keep title in temporary file)
+            video_outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.video.%(ext)s")
+            ydl_video_opts = {
+                "outtmpl": video_outtmpl,
+                "format": build_video_format(req.max_height),
+                "progress_hooks": [hook],
+                "restrictfilenames": True,
+                "noplaylist": True,  # <- ensure not downloading entire playlist
+		"concurrent_fragment_downloads": 16,
+		
+            }
+            if cookies_option:
+                ydl_video_opts["cookiefile"] = cookies_option
+            with yt_dlp.YoutubeDL(ydl_video_opts) as ydl_video:
+                ydl_video.download([url])
+            video_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}.video.*"))
+            if not video_path:
+                raise DownloadError("Video stream download failed", "file_not_found", {"video_id": vid})
+
+            # Audio-only (keep title in temporary file)
+            audio_outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.audio.%(ext)s")
+            ydl_audio_opts = {
+                "outtmpl": audio_outtmpl,
+                "format": build_audio_format(),
+                "progress_hooks": [hook],
+                "restrictfilenames": True,
+                "noplaylist": True,  # <- ensure not downloading entire playlist
+		"concurrent_fragment_downloads": 16,
+            }
+            if cookies_option:
+                ydl_audio_opts["cookiefile"] = cookies_option
+            with yt_dlp.YoutubeDL(ydl_audio_opts) as ydl_audio:
+                ydl_audio.download([url])
+            audio_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}.audio.*"))
+            if not audio_path:
+                raise DownloadError("Audio stream download failed", "file_not_found", {"video_id": vid})
+
+            # Mux to a temporary path, then move to final_path (which uses the template)
+            tmp_mux_path = os.path.join(DOWNLOAD_DIR, f"{vid}_mux_temp.mp4")
+            ok = mux_video_and_audio(video_path, audio_path, tmp_mux_path, audio_bitrate_k=req.audio_bitrate or 192)
+            if not ok or not os.path.exists(tmp_mux_path):
+                raise DownloadError("Muxing failed", "mux_error", {"video_id": vid})
+
+            # move tmp mux to final filename computed from template
+            try:
+                if os.path.exists(final_path):
+                    os.remove(final_path)
+                os.replace(tmp_mux_path, final_path)
+            except Exception:
+                import shutil
+                shutil.copy2(tmp_mux_path, final_path)
+                os.remove(tmp_mux_path)
+
+            # cleanup temp files
+            for p in glob.glob(os.path.join(DOWNLOAD_DIR, f"*{vid}.video.*")) + glob.glob(os.path.join(DOWNLOAD_DIR, f"*{vid}.audio.*")):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+            file_name = os.path.basename(final_path)
+            link = f"{BASE_URL}/dl/{file_name}"
+            with jobs_lock:
+                jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+            return
+
+        # Non-YouTube video: download best
+        outtmpl = os.path.join(DOWNLOAD_DIR, f"%(title).200B-{vid}.%(ext)s")
+        ydl_opts = {
+            "outtmpl": outtmpl,
+            "format": "best",
+            "progress_hooks": [hook],
+            "restrictfilenames": True,
+            "noplaylist": True,  # safe to add
+	    "concurrent_fragment_downloads": 16,
+        }
+        if cookies_option:
+            ydl_opts["cookiefile"] = cookies_option
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            file_path = ydl.prepare_filename(info)
+            if not os.path.exists(file_path):
+                file_path = find_most_recent(os.path.join(DOWNLOAD_DIR, f"*{vid}*"))
+            if not file_path:
+                raise DownloadError("Downloaded file not found", "file_not_found", {"video_id": vid})
+            file_name = os.path.basename(file_path)
+            link = f"{BASE_URL}/dl/{file_name}"
+            with jobs_lock:
+                jobs[job_id].update({"status": "finished", "link": link, "file_name": file_name, "progress": 100.0})
+
+    except yt_dlp.utils.DownloadError as e:
+        err = str(e)
+        with jobs_lock:
+            jobs[job_id].update({"status": "error", "message": err, "error_type": "download_error"})
+    except DownloadError as e:
+        with jobs_lock:
+            jobs[job_id].update({"status": "error", "message": e.message, "error_type": e.error_type, "error_details": e.details})
+    except Exception as e:
+        with jobs_lock:
+            jobs[job_id].update({"status": "error", "message": str(e), "error_type": "unexpected_error"})
+
+# -----------------------
+# FastAPI App & Endpoints
+# -----------------------
+app = FastAPI(title="Video Downloader API")
+
+@app.exception_handler(Exception)
+async def generic_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={"error": "Internal server error", "detail": str(exc)})
+
+@app.post("/api/download")
+def create_download(req: DownloadRequest, background_tasks: BackgroundTasks):
+    if not req.url.startswith("http"):
+        raise HTTPException(status_code=400, detail="Invalid URL")
+    job_id = str(uuid.uuid4())
+    with jobs_lock:
+        jobs[job_id] = {"id": job_id, "status": "queued", "progress": 0.0, "message": None,
+                        "error_type": None, "file_name": None, "link": None, "created_at": time.time()}
+    background_tasks.add_task(run_download, job_id, req)
+    return {"id": job_id, "status": "queued"}
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        return job
+
+@app.get("/api/health")
+def health():
+    try:
+        ver = getattr(yt_dlp, "version", None)
+        ver_str = getattr(ver, "__version__", None) if ver else None
+    except Exception:
+        ver_str = None
+    ffmpeg_path = "ffmpeg"
+    ffmpeg_exists = any(os.access(os.path.join(p, ffmpeg_path), os.X_OK) for p in os.environ.get("PATH", "").split(os.pathsep))
+    return {
+        "ok": True,
+        "yt_dlp_version": ver_str,
+        "ffmpeg": {"path": ffmpeg_path, "exists": ffmpeg_exists},
+        "download_dir": DOWNLOAD_DIR,
+        "cookie_file": COOKIE_FILE if os.path.exists(COOKIE_FILE) else None
+    }
+
+
+
+sudo nano /srv/ytdlp/app/requirements.txt
+
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+# Always track the latest yt-dlp from GitHub (bleeding-edge)
+yt-dlp @ https://github.com/yt-dlp/yt-dlp/archive/master.tar.gz
+
+sudo nano /srv/ytdlp/web/index.html
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Video Downloader</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <style>
+    :root{
+      --bg1:#667eea; --bg2:#764ba2;
+      --card:#ffffff; --text:#333; --muted:#666;
+      --border:#e1e5e9; --soft:#f8f9fa;
+      --accent1:#667eea; --accent2:#764ba2;
+      --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      overflow-y: scroll; /* Always show vertical scrollbar */
+
+      margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,'Helvetica Neue',Arial,'Noto Sans',sans-serif;
+      background:linear-gradient(135deg, var(--bg1) 0%, var(--bg2) 100%);
+      display:flex; align-items:center; justify-content:center; padding:20px;
+    }
+    .container{
+      width:100%; max-width:680px; background:var(--card);
+      border-radius:20px; padding:28px; box-shadow:0 20px 40px rgba(0,0,0,.12);
+    }
+    .logo{font-size:40px; line-height:1}
+    header{display:flex; gap:14px; align-items:center; margin-bottom:6px}
+    h1{margin:0; font-size:26px; color:var(--text); font-weight:800}
+    .subtitle{color:var(--muted); margin-bottom:22px}
+
+    label{display:block; font-weight:700; color:var(--text); margin:14px 0 8px 0; font-size:14px}
+    input[type="url"], select{
+      width:100%; padding:14px 14px; border:2px solid var(--border); border-radius:12px; font-size:16px; background:var(--soft);
+      transition:border-color .2s, background .2s, box-shadow .2s;
+    }
+    input[type="url"]:focus, select:focus{
+      outline:none; border-color:var(--accent1); background:#fff; box-shadow:0 0 0 4px rgba(102,126,234,.12);
+    }
+
+    .row{display:flex; gap:12px; flex-wrap:wrap}
+    .col{flex:1 1 220px}
+
+    .btn{
+      width:100%; margin-top:20px; padding:16px 20px; border:0; border-radius:999px; color:#fff; font-weight:800; font-size:17px;
+      background:linear-gradient(135deg, var(--accent1) 0%, var(--accent2) 100%); cursor:pointer;
+      box-shadow:0 10px 25px rgba(102,126,234,.35); transition:transform .15s, box-shadow .15s, opacity .15s;
+    }
+    .btn:hover{transform:translateY(-1px)}
+    .btn:active{transform:translateY(0)}
+    .btn[disabled]{opacity:.6; cursor:not-allowed; transform:none; box-shadow:none}
+
+    .note{
+      margin-top:14px; font-size:13px; color:var(--muted); background:#fff6e6; border:1px solid #ffe6b3; border-radius:10px; padding:10px 12px;
+    }
+
+    .status{
+      margin-top:18px; background:var(--soft); border:1px solid var(--border); border-radius:12px; padding:12px 12px;
+    }
+    .status-row{display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap}
+    .pill{font-size:12px; padding:6px 10px; border-radius:999px; background:#eef2ff; color:#3730a3; font-weight:700}
+
+    .bar{height:10px; background:#e5e7eb; border-radius:999px; overflow:hidden; margin-top:10px}
+    .bar > span{display:block; height:100%; width:0; background:linear-gradient(90deg, var(--accent1), var(--accent2)); transition:width .25s ease}
+
+    .result{margin-top:16px; display:none}
+    .linkbox{
+      display:flex; gap:8px; align-items:center; background:#fff; border:2px solid var(--border); border-radius:12px; padding:10px 12px;
+      overflow:auto
+    }
+    .result a{word-break:break-all; color:var(--accent2); font-weight:700; text-decoration:none}
+    .copy, .open{
+      padding:10px 14px; border:0; border-radius:10px; cursor:pointer; font-weight:700;
+    }
+    .copy{background:#111827; color:#fff}
+    .open{background:#e5e7eb}
+    footer{margin-top:24px; display:flex; gap:12px; flex-wrap:wrap; justify-content:space-between; color:var(--muted); font-size:13px}
+    .badges{display:flex; gap:8px; flex-wrap:wrap}
+    .badge{background:#f1f5f9; color:#334155; border-radius:999px; padding:6px 10px; font-weight:700; font-size:12px}
+
+    @media (max-width:600px){
+      .container{padding:22px}
+      h1{font-size:22px}
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div class="logo">📺</div>
+      <div>
+        <h1>Video Downloader</h1>
+        <div class="subtitle">Download your favorite videos with compatible audio</div>
+      </div>
+    </header>
+
+    <form id="form">
+      <label for="url">Video URL</label>
+      <input id="url" type="url" placeholder="Paste Any video link..." required>
+
+      <div class="row">
+        <div class="col">
+          <label for="format">Format</label>
+          <select id="format">
+            <option value="video" selected>MP4 (Video)</option>
+            <option value="audio">MP3 (Audio)</option>
+          </select>
+        </div>
+
+        <div class="col">
+          <label for="quality">Quality</label>
+          <select id="quality">
+            <!-- For video: human-friendly quality labels -->
+            <option value="highest" selected>Highest Available</option>
+            <option value="2160p">4K (2160p)</option>
+            <option value="1440p">2K (1440p)</option>
+            <option value="1080p">Full HD (1080p)</option>
+            <option value="720p">HD (720p)</option>
+            <option value="480p">SD (480p)</option>
+          </select>
+        </div>
+      </div>
+
+      <button id="go" class="btn" type="submit">🚀 Download Now</button>
+
+      <div id="status" class="status" style="display:none">
+        <div class="status-row">
+          <div id="stText" class="pill">Queued</div>
+          <div id="pct" class="pill" style="background:#ecfeff; color:#155e75">0%</div>
+        </div>
+        <div class="bar"><span id="bar" style="width:0%"></span></div>
+      </div>
+
+      <div id="result" class="result">
+        <label>Direct link</label>
+        <div class="linkbox">
+          <a id="link" href="#" target="_blank" rel="noopener">…</a>
+          <button type="button" class="copy" id="copy">Copy</button>
+          <button type="button" class="open" id="open">Download</button>
+        </div>
+      </div>
+
+      <div id="note" class="note">Only download content you have the right to download. This tool merges compatible audio automatically for playback.</div>
+    </form>
+
+    <footer>
+      <div class="badges">
+        <span class="badge">Fast</span>
+        <span class="badge">Secure</span>
+        <span class="badge">Mobile-friendly</span>
+      </div>
+      <div>Powered by Isuru Sampath</div>
+    </footer>
+  </main>
+
+  <script>
+    const form = document.getElementById('form');
+    const formatSel = document.getElementById('format');
+    const qualitySel = document.getElementById('quality');
+    const goBtn = document.getElementById('go');
+    const statusBox = document.getElementById('status');
+    const stText = document.getElementById('stText');
+    const pct = document.getElementById('pct');
+    const bar = document.getElementById('bar');
+    const resultBox = document.getElementById('result');
+    const linkEl = document.getElementById('link');
+    const copyBtn = document.getElementById('copy');
+    const openBtn = document.getElementById('open');
+
+    // Switch Quality options based on format
+    function renderQualityOptions() {
+      if (formatSel.value === 'audio') {
+        qualitySel.innerHTML = `
+          <option value="320">320 kbps</option>
+          <option value="256">256 kbps</option>
+          <option value="192" selected>192 kbps</option>
+          <option value="128">128 kbps</option>
+        `;
+      } else {
+        qualitySel.innerHTML = `
+          <option value="highest" selected>Highest Available</option>
+          <option value="2160p">4K (2160p)</option>
+          <option value="1440p">2K (1440p)</option>
+          <option value="1080p">Full HD (1080p)</option>
+          <option value="720p">HD (720p)</option>
+          <option value="480p">SD (480p)</option>
+        `;
+      }
+    }
+    renderQualityOptions();
+    formatSel.addEventListener('change', renderQualityOptions);
+
+    // Helpers to map UI -> API payload
+    function qualityToMaxHeight(val) {
+      if (val === 'highest') return null;
+      if (val.endsWith('p')) return parseInt(val, 10);
+      return null;
+    }
+    function isValidUrl(u) {
+      try { new URL(u); return true; } catch { return false; }
+    }
+
+    async function startJob(url, kind, qualityValue) {
+      const payload = { url, kind };
+
+      if (kind === 'video') {
+        payload.max_height = qualityToMaxHeight(qualityValue);
+      } else {
+        // audio bitrate
+        payload.audio_bitrate = parseInt(qualityValue, 10) || 192;
+      }
+
+      const res = await fetch('/api/download', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(()=>({detail:'Request failed'}));
+        throw new Error(err.detail || JSON.stringify(err));
+      }
+      return res.json();
+    }
+
+    async function pollJob(id) {
+      const res = await fetch('/api/jobs/' + id);
+      if (!res.ok) throw new Error('Job not found');
+      return res.json();
+    }
+
+    function setStatus(s, progress) {
+      statusBox.style.display = 'block';
+      stText.textContent = s.charAt(0).toUpperCase() + s.slice(1);
+      const p = Math.max(0, Math.min(100, Math.floor(progress || 0)));
+      pct.textContent = p + '%';
+      bar.style.width = p + '%';
+    }
+
+    function showResult(link) {
+      resultBox.style.display = 'block';
+      linkEl.textContent = link;
+      linkEl.href = link;
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      resultBox.style.display = 'none';
+
+      const url = document.getElementById('url').value.trim();
+      const kind = formatSel.value; // 'video' or 'audio'
+      const qualityValue = qualitySel.value;
+
+      if (!isValidUrl(url)) { alert('Please enter a valid URL'); return; }
+
+      goBtn.disabled = true;
+      goBtn.textContent = '⏳ Processing...';
+      setStatus('queued', 0);
+
+      try {
+        const { id } = await startJob(url, kind, qualityValue);
+
+        const timer = setInterval(async () => {
+          try {
+            const j = await pollJob(id);
+            setStatus(j.status, j.progress || 0);
+
+            if (j.status === 'finished') {
+              clearInterval(timer);
+              showResult(j.link);
+              goBtn.disabled = false;
+              goBtn.textContent = '✅ Download Again';
+            } else if (j.status === 'error') {
+              clearInterval(timer);
+              goBtn.disabled = false;
+              goBtn.textContent = '🚀 Download Now';
+              alert('Error: ' + (j.message || 'Unknown'));
+            }
+          } catch (err) {
+            clearInterval(timer);
+            goBtn.disabled = false;
+            goBtn.textContent = '🚀 Download Now';
+            alert('Error: ' + err.message);
+          }
+        }, 1500);
+
+      } catch (err) {
+        goBtn.disabled = false;
+        goBtn.textContent = '🚀 Download Now';
+        alert('Error: ' + err.message);
+      }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(linkEl.href);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(()=>copyBtn.textContent='Copy', 1200);
+      } catch { /* ignore */ }
+    });
+    openBtn.addEventListener('click', () => {
+      if (linkEl.href) window.open(linkEl.href, '_blank', 'noopener');
+    });
+  </script>
+</body>
+</html>
+
+python3 -m venv /srv/ytdlp/venv
+sudo chown -R ytdlp:ytdlp /srv/ytdlp
+sudo -u ytdlp /srv/ytdlp/venv/bin/python -m pip install --upgrade pip
+sudo -u ytdlp /srv/ytdlp/venv/bin/pip install -r /srv/ytdlp/app/requirements.txt
+sudo nano /etc/systemd/system/ytdlp-api.service
+
+[Unit]
+Description=yt-dlp FastAPI service
+After=network.target
+
+[Service]
+User=ytdlp
+Group=ytdlp
+Environment="YTDLP_DOWNLOAD_DIR=/srv/ytdlp/downloads"
+Environment="YTDLP_BASE_URL=https://uni.isuruhub.site:8443"
+WorkingDirectory=/srv/ytdlp/app
+ExecStart=/srv/ytdlp/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now ytdlp-api
+sudo systemctl status ytdlp-api --no-pager
+
+sudo nano /etc/nginx/sites-available/ytdlp
+
+server {
+    listen 80;
+    server_name 159.89.195.242;
+
+    root /srv/ytdlp/web;
+    index index.html;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 600s;
+    }
+
+    location /dl/ {
+        alias /srv/ytdlp/downloads/;
+        autoindex on;
+        add_header Content-Disposition "attachment";
+        types { }
+        default_type application/octet-stream;
+    }
+}
+
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -sf /etc/nginx/sites-available/ytdlp /etc/nginx/sites-enabled/ytdlp
+sudo nginx -t
+sudo systemctl reload nginx
+sudo systemctl restart ytdlp-api
+sudo nginx -t && sudo systemctl reload nginx
+sudo systemctl daemon-reload && sudo systemctl restart ytdlp-api
+sudo ufw disable
+
+then go to http://159.89.195.242
+
+#instrall plugins 
+
+source /srv/ytdlp/venv/bin/activate
+pip install -U "https://github.com/yt-dlp/yt-dlp-sample-plugins/archive/master.zip"
+
+#cleaner setup for 1 day
+
+sudo nano /usr/local/bin/cleanup_ytdlp.sh
+
+#!/bin/bash
+find /srv/ytdlp/downloads -type f -mtime +1 -delete
+
+sudo chmod +x /usr/local/bin/cleanup_ytdlp.sh
+
+sudo nano /etc/systemd/system/cleanup_ytdlp.service
+
+[Unit]
+Description=Clean up YTDLP downloads older than 1 day
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cleanup_ytdlp.sh
+
+sudo nano /etc/systemd/system/cleanup_ytdlp.timer
+
+[Unit]
+Description=Run YTDLP cleanup daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now cleanup_ytdlp.timer
+
+systemctl status cleanup_ytdlp.timer
+
+#if we want to change timer 1 day to 5 hour then do this 
+
+sudo nano /usr/local/bin/cleanup_ytdlp.sh
+
+athule thiyena eka me widihata edit krnna
+
+find /srv/ytdlp/downloads -type f -mmin +300 -delete
+
+sudo systemctl restart cleanup_ytdlp.timer
+
+
+#how kill a port
+sudo netstat -tulnp | grep :443
+sudo kill -9 1234      #1234 kiyanne PID eka
+
+
+
+#for upgrade;
+
+source /srv/ytdlp/venv/bin/activate
+
+pip install -U yt-dlp
+
+sudo apt update
+sudo apt install ffmpeg
+
+
+🔹 1. Create an update script
+
+sudo nano /srv/ytdlp/update.sh
+
+#me tika copy krnna
+
+source /srv/ytdlp/venv/bin/activate
+pip install -U yt-dlp
+pip install -U --no-cache-dir --force-reinstall "https://github.com/yt-dlp/yt-dlp-sample-plugins/archive/master.zip"
+sudo apt update -y
+sudo apt install -y ffmpeg
+echo "✅ Update completed at $(date)"
+
+#meka gahanna eta passe
+
+chmod +x /srv/ytdlp/update.sh
+
+crontab -e
+
+# add this line
+
+0 3 * * * /srv/ytdlp/update.sh >> /srv/ytdlp/update.log 2>&1
+
+#(Optional) Auto-restart your app
+
+sudo systemctl restart ytdlp.service
+
+#clean download folder
+
+sudo rm -rf /srv/ytdlp/downloads/* 
+
+# pahala thiyena kaalla nathuwa wada eka ghuwoth cpu eka godak ynwa e nisa loku cpu ekakata witrk use krnna
+
+#start service
+
+sudo nano /etc/systemd/system/ytdlp.service
+
+#copy this 
+
+[Unit]
+Description=YT-DLP FastAPI Web Service
+After=network.target
+
+[Service]
+User=ytdlp
+Group=ytdlp
+WorkingDirectory=/srv/ytdlp/app
+Environment="YTDLP_DOWNLOAD_DIR=/srv/ytdlp/downloads"
+Environment="YTDLP_BASE_URL=https://uni.isuruhub.site:8443"
+ExecStart=/srv/ytdlp/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+# Ensure your venv and system paths are available
+Environment=PATH=/srv/ytdlp/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+[Install]
+WantedBy=multi-user.target
+
+#run this 
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now ytdlp.service
+sudo systemctl status ytdlp.service --no-pager
+
+#Optional: Auto-restart after update.sh
+
+sudo nano /srv/ytdlp/update.sh
+
+#!/bin/bash
+# Activate virtualenv
+source /srv/ytdlp/venv/bin/activate
+
+# Upgrade yt-dlp
+pip install -U yt-dlp
+
+# Update system packages
+sudo apt update -y
+sudo apt install -y ffmpeg
+
+# Restart YTDLP service
+sudo systemctl restart ytdlp.service
+
+echo "✅ Update completed at $(date)"
+
+#then run 
+
+chmod +x /srv/ytdlp/update.sh
+
+#And keep your cronjob:
+
+0 3 * * * /srv/ytdlp/update.sh >> /srv/ytdlp/update.log 2>&1
+
